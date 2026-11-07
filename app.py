@@ -16,8 +16,9 @@
 【画面の作り】
 スマホでも使えるよう、サイドバーは使わず本体に縦に並べている。
 上から順に「よく触るもの → ときどき触るもの → 結果 → 参考」。
-よく触る6つ（日付・葉の枚数・葉の面積・上乗せ・気温・湿度）を最上部に置き、
-残りはタブの中にしまってある。
+日付・ハウス・空のすぐ下に、計算のたびに触る5つ（全天日射量・葉の枚数・
+葉1枚の面積・気温・湿度）をたたまずに並べている（2026-11-07）。
+上乗せ・CO₂ と細かい設定は折りたたみの中にしまってある。
 
 【計算の立ち位置】
 潅水量は物理式から出している（エネルギー収支・気孔コンダクタンス・
@@ -69,6 +70,7 @@ from core.nitrogen import advise_fertilizer_n, advise_fertilizer_n_week
 from core.psychrometry import saturation_vapor_pressure_kpa
 from core.salinity import (
     clamp_daily_n_to_ec_band,
+    daily_n_for_reduced_irrigation,
     daily_n_from_feed_ec,
     osmotic_potential_j_per_kg,
     salinity_response,
@@ -102,6 +104,10 @@ WEEK_DAYS = 7
 
 #: 液肥混入機レシピアプリの場所。朝の数字をここへ渡す。
 RECIPE_APP_URL = "https://happy-tomato-farm.github.io/ekihi/"
+
+#: ハウスごとの潅水の割合 [%] の選択肢（2026-11-07 ユーザー指定）。
+#: スマホで押すだけで選べるよう、5%刻みのボタンにする（打ち間違いが起きない）。
+HOUSE_PERCENT_CHOICES = (100, 95, 90, 85, 80)
 
 #: レシピへ渡す表の、日射の格子 [MJ/m²]（ハウスセンサー基準）。
 #:
@@ -248,7 +254,10 @@ def panel(title: str, body: str, accent: str, background: str) -> None:
     )
 
 
-def recipe_button_html(link: str, note: str = "") -> str:
+def recipe_button_html(
+    link: str, note: str = "",
+    houses_line: str = "中央・東の両方にこの数字が入る",
+) -> str:
     """液肥混入機レシピへ飛ぶ、黄色く目立つボタンの HTML を返す。
 
     【なぜ st.link_button を使わないのか】
@@ -263,6 +272,7 @@ def recipe_button_html(link: str, note: str = "") -> str:
     Args:
         link: 飛び先の URL（数字を載せたもの）
         note: ボタンの下に小さく添える一行（渡す数字など）。空なら出さない
+        houses_line: ボタンの2行目。どのハウスに何％で入るか
     """
     under = (
         f'<div style="font-size:0.78rem; color:#5b5b5b; margin:0.25rem 0 0.9rem 0;'
@@ -280,7 +290,7 @@ def recipe_button_html(link: str, note: str = "") -> str:
         box-shadow:0 2px 4px rgba(0,0,0,0.15);
     ">🧪 液肥混入機レシピを開く<br>
       <span style="font-size:0.82rem; font-weight:600;">
-        中央・東の両方にこの数字が入る
+        {houses_line}
       </span>
     </a>
     {under}
@@ -300,6 +310,38 @@ st.title("💧 今日の潅水量のめやす")
 #   st.empty() は「あとで書き換えられる空き地」を作る部品。
 #   日付やハウスを変えると画面全体が描き直されるので、中身も入れ直される。
 recipe_button_top = st.empty()
+
+# --- ハウスごとの潅水の割合（2026-11-07 ユーザー指定）---
+#
+# 計算した潅水量を、ハウスによっては 90% などに減らしてレシピへ送る。
+# 水は割合どおりに減らし、N量はECの帯に収まる限りそのまま（倍率を下げる）。
+# 帯の上限に当たったら、倍率はそこで止める（第7-2節）。
+#
+# ★既定はどちらも 100%。100% のハウスには何も足さないので、
+#   触らなければレシピへのリンクは今までと同じ。
+# ★ボタンの列（segmented_control）にしたのは、スマホで押すだけで選べて、
+#   画面を縦に送る指が触れても値が少しずつ動くことがないため。
+#   required=True で、押し直しても「何も選んでいない」状態にはならない。
+st.caption("液肥レシピへ送る潅水の割合（ハウスごと）")
+house_percent = {}
+percent_columns = st.columns(len(HOUSE_SPECS))
+for column, name in zip(percent_columns, HOUSE_SPECS):
+    with column:
+        chosen = st.segmented_control(
+            f"{name}の潅水",
+            options=HOUSE_PERCENT_CHOICES,
+            default=100,
+            required=True,
+            format_func=lambda value: f"{value}%",
+            key=f"house_percent_{name}",
+            width="stretch",
+        )
+    if chosen not in HOUSE_PERCENT_CHOICES:
+        raise ValueError(
+            f"{name}の潅水の割合が {chosen!r} になっている。"
+            f"選べるのは {HOUSE_PERCENT_CHOICES} のどれか。"
+        )
+    house_percent[name] = chosen
 
 today = dt.date.today()
 
@@ -484,6 +526,15 @@ default_inside = preset_values.get(preset, clear_mj)
 # =============================================================================
 # 1-2. 毎朝触るところ（たたまずに出しておく）
 # =============================================================================
+#
+# 【よく触る5つを、たたまずに並べる】（2026-11-07 ユーザー指定）
+# 全天日射量・葉の枚数・葉1枚の面積・気温・湿度は計算のたびに触るので、
+# 折りたたみから出してここに並べる。上乗せとCO₂はふだん触らないので、
+# 下の折りたたみに残す。
+#
+# ★置き場所を変えただけ。入力欄の中身（範囲・初期値・key）と、
+#   値が決まる順番（日射 → 葉 → 推定の気温・湿度 → 打ち替え）は変えていない。
+#   スマホの幅では st.columns が縦1列に積まれる。
 
 st.divider()
 
@@ -521,49 +572,125 @@ with bottom[1]:
         f"曇天 **{cloudy_mj * scale:.1f}** MJ/m²"
     )
 
-# --- 葉と潅水（ふだんは日付から引いた値のままでよいので、たたんでおく）---
+# --- 葉（作業計画の週ごとの目標が初期値。実際と違うときに打ち替える）---
+leaf_row = st.columns(2)
+with leaf_row[0]:
+    st.markdown("**② 葉の枚数 [枚/m²]**")
+    leaves_per_m2 = st.number_input(
+        "葉の枚数", min_value=8.0, max_value=48.0,
+        value=float(round(planned_leaves, 1)), step=0.5, format="%.1f",
+        label_visibility="collapsed",
+        key=f"leaves_{target_date}",
+        help=(
+            "8〜48 の範囲。作業計画シート「葉枚数管理／必要枚数/㎡」の"
+            "週ごとの目標値。初期値は日付から引いている。"
+        ),
+    )
+    st.caption(
+        f"作業計画（週{target_date.isocalendar()[1]}）の目標は "
+        f"**{planned_leaves:.1f} 枚/m²**。冬16枚→春40枚と倍以上動く。"
+    )
+with leaf_row[1]:
+    st.markdown("**③ 葉1枚の面積 [m²]**")
+    leaf_area = st.number_input(
+        "葉1枚の面積", min_value=0.06, max_value=0.22,
+        value=float(LEAF_AREA_PER_LEAF_M2), step=0.01, format="%.2f",
+        label_visibility="collapsed",
+        help="0.06〜0.22 の範囲。★実測してほしい値。結果にいちばん効く。",
+    )
+    lai = leaves_per_m2 * leaf_area
+    st.caption(f"**LAI = {lai:.2f}**（葉の枚数 × 葉1枚の面積）")
+    if lai > 5.0:
+        st.caption("⚠ LAI 5 超。葉1枚の面積が過大でないか確かめること。")
+
+# 気温・湿度は日射が決まってから推定するので、ここで計算
+auto = forecast_from_date(radiation, target_date)
+
+
+def remember_first_default(key: str, value):
+    """入力欄が最初に作られたときの初期値を覚えておき、それを返す。
+
+    【何のために要るのか】（2026-11-07）
+    気温・湿度・CO₂ の欄は key に日付と「きょうの空」しか入っていないので、
+    日射を打ち替えても欄は推定し直されず、最初の値のまま残る
+    （Streamlit は key が同じなら、初期値の引数が変わっても欄の値を保つ）。
+    だから「いまの推定値と違う」では、ユーザーが触ったのか、日射を変えたせいで
+    推定とずれただけなのかを見分けられない。
+    最初の初期値と比べれば「触ったかどうか」が分かる。
+
+    ★値を覚えるだけで、欄の中身や計算には何も手を入れない。
+    """
+    if "first_defaults" not in st.session_state:
+        st.session_state["first_defaults"] = {}
+    remembered = st.session_state["first_defaults"]
+    if key not in remembered:
+        remembered[key] = value
+    return remembered[key]
+
+
+# --- 気温・湿度（日付と日射から推定した値が初期値）---
+temp_key = f"temp_{target_date}_{preset}"
+rh_key = f"rh_{target_date}_{preset}"
+co2_key = f"co2_{target_date}_{preset}"
+temp_default = float(round(auto.mean_temp_c, 1))
+rh_default = int(round(auto.mean_relative_humidity * 100))
+co2_default = float(round(auto.mean_co2_ppm))
+remember_first_default(temp_key, temp_default)
+remember_first_default(rh_key, rh_default)
+remember_first_default(co2_key, co2_default)
+# 欄が作られたときの日射。いまの日射と違えば、欄は推定し直されていない
+weather_radiation = remember_first_default(f"radiation_for_{temp_key}", radiation)
+
+weather = st.columns(2)
+with weather[0]:
+    st.markdown("**④ 日中の平均気温 [℃]**")
+    manual_temp = st.number_input(
+        "気温", min_value=5.0, max_value=40.0,
+        value=temp_default, step=0.5, format="%.1f",
+        label_visibility="collapsed",
+        key=temp_key,
+        help="5〜40 の範囲。",
+    )
+    st.caption(f"推定値は **{auto.mean_temp_c:.1f} ℃**")
+with weather[1]:
+    st.markdown("**⑤ 日中の平均湿度 [%]**")
+    manual_rh = st.number_input(
+        "湿度", min_value=30, max_value=95,
+        value=rh_default, step=1,
+        label_visibility="collapsed",
+        key=rh_key,
+        help="30〜95 の範囲。",
+    )
+    st.caption(f"推定値は **{auto.mean_relative_humidity * 100:.0f} %**")
+st.caption(
+    "気温・湿度は日付と日射から推定した値が入っている。"
+    "ハウスの実測があるときだけ打ち替える。"
+    "日付か「きょうの空」を変えると推定し直される。"
+)
+# 日射を打ち替えると、気温・湿度の欄は推定し直されない（remember_first_default 参照）。
+# そのままでは画面の潅水量とECの判定が、元の日射の気温・湿度で計算される。
+# 運用は「日射は快晴の計算値のまま、少ない日は液肥レシピ側で2回目以降の日射を減らす」
+# （2026-11-07 ユーザー決定）なので、打ち替えたときは知らせるだけにする。
+if abs(radiation - weather_radiation) > 1e-9:
+    st.warning(
+        "日射を打ち替えたので、気温・湿度の欄は推定し直されていない"
+        f"（いまの日射での推定は {auto.mean_temp_c:.1f} ℃ ／ "
+        f"{auto.mean_relative_humidity * 100:.0f} %）。"
+        "画面の潅水量とECの判定は欄の値で計算しているので、大きめにずれる。"
+        "日射が少ない日の調整は、液肥混入機レシピで2回目以降の日射を減らして行う。"
+    )
+
+# --- 上乗せ・CO₂ はふだん触らないので、たたんでおく ---
 with st.expander(
-    f"🌿 葉と潅水の設定"
-    f"（いまは {planned_leaves:.1f} 枚/m² ／ "
-    f"LAI {planned_leaves * LEAF_AREA_PER_LEAF_M2:.2f} ／ "
-    f"上乗せ {LEACHING_FRACTION * 100:.0f}%）",
+    f"⚙ 上乗せ・CO₂ を変える"
+    f"（ふだんは上乗せ {LEACHING_FRACTION * 100:.0f}% ／ "
+    f"CO₂ は推定値 {auto.mean_co2_ppm:.0f} ppm）",
     expanded=False,
 ):
-    st.caption(
-        "葉の枚数は作業計画シートの週ごとの目標を日付から引いている。"
-        "実際の枚数が違うときや、塩を流すために水を増やすときだけ開く。"
-    )
-    top = st.columns(3)
-    with top[0]:
-        st.markdown("**② 葉の枚数 [枚/m²]**")
-        leaves_per_m2 = st.number_input(
-            "葉の枚数", min_value=8.0, max_value=48.0,
-            value=float(round(planned_leaves, 1)), step=0.5, format="%.1f",
-            label_visibility="collapsed",
-            key=f"leaves_{target_date}",
-            help=(
-                "8〜48 の範囲。作業計画シート「葉枚数管理／必要枚数/㎡」の"
-                "週ごとの目標値。初期値は日付から引いている。"
-            ),
-        )
-        st.caption(
-            f"作業計画（週{target_date.isocalendar()[1]}）の目標は "
-            f"**{planned_leaves:.1f} 枚/m²**。冬16枚→春40枚と倍以上動く。"
-        )
-    with top[1]:
-        st.markdown("**③ 葉1枚の面積 [m²]**")
-        leaf_area = st.number_input(
-            "葉1枚の面積", min_value=0.06, max_value=0.22,
-            value=float(LEAF_AREA_PER_LEAF_M2), step=0.01, format="%.2f",
-            label_visibility="collapsed",
-            help="0.06〜0.22 の範囲。★実測してほしい値。結果にいちばん効く。",
-        )
-        lai = leaves_per_m2 * leaf_area
-        st.caption(f"**LAI = {lai:.2f}**（葉の枚数 × 葉1枚の面積）")
-        if lai > 5.0:
-            st.caption("⚠ LAI 5 超。葉1枚の面積が過大でないか確かめること。")
-    with top[2]:
-        st.markdown("**④ 塩を流すための上乗せ [%]**")
+    st.caption("塩を流すために水を増やすときや、CO₂の実測があるときだけ開く。")
+    extra = st.columns(2)
+    with extra[0]:
+        st.markdown("**塩を流すための上乗せ [%]**")
         leaching_percent = st.number_input(
             "上乗せ", min_value=0, max_value=150,
             value=int(round(LEACHING_FRACTION * 100)), step=5,
@@ -586,49 +713,13 @@ with st.expander(
                 f"蒸散量の {1 + leaching_percent / 100:.2f} 倍を入れる。"
                 f"実績（3作期904日）の通算は 1.09 倍、快晴日は 1.10〜1.23 倍。"
             )
-
-# 気温・湿度は日射が決まってから推定するので、ここで計算
-auto = forecast_from_date(radiation, target_date)
-
-# --- 気温・湿度・CO2 は推定値のままでよいので、たたんでおく ---
-with st.expander(
-    f"🌡 気温・湿度・CO₂ を打ち替える"
-    f"（いまは推定値 {auto.mean_temp_c:.1f} ℃ ／ "
-    f"{auto.mean_relative_humidity * 100:.0f} % ／ "
-    f"{auto.mean_co2_ppm:.0f} ppm）",
-    expanded=False,
-):
-    st.caption(
-        "日付と日射から推定した値が入っている。"
-        "ハウスの実測があるときだけ打ち替える。"
-        "日付か「きょうの空」を変えると推定し直される。"
-    )
-    weather = st.columns(3)
-    with weather[0]:
-        st.markdown("**⑤ 日中の平均気温 [℃]**")
-        manual_temp = st.number_input(
-            "気温", min_value=5.0, max_value=40.0,
-            value=float(round(auto.mean_temp_c, 1)), step=0.5, format="%.1f",
-            label_visibility="collapsed",
-            key=f"temp_{target_date}_{preset}",
-            help="5〜40 の範囲。",
-        )
-    with weather[1]:
-        st.markdown("**⑥ 日中の平均湿度 [%]**")
-        manual_rh = st.number_input(
-            "湿度", min_value=30, max_value=95,
-            value=int(round(auto.mean_relative_humidity * 100)), step=1,
-            label_visibility="collapsed",
-            key=f"rh_{target_date}_{preset}",
-            help="30〜95 の範囲。",
-        )
-    with weather[2]:
+    with extra[1]:
         st.markdown("**日中の平均CO₂ [ppm]**")
         manual_co2 = st.number_input(
             "CO2", min_value=300.0, max_value=1500.0,
-            value=float(round(auto.mean_co2_ppm)), step=10.0, format="%.0f",
+            value=co2_default, step=10.0, format="%.0f",
             label_visibility="collapsed",
-            key=f"co2_{target_date}_{preset}",
+            key=co2_key,
             help="300〜1500 の範囲。",
         )
 
@@ -660,8 +751,9 @@ water_settings = WaterBalanceSettings(
     wetted_fraction=wetted,
     max_uptake_mm_per_day=max_uptake,
 )
-advice = advise(
-    forecast,
+# advise に渡す条件。下で「推定の天気のまま」の計算にも同じものを使うので、
+# 1か所にまとめておく（片方だけ直して食い違うのを防ぐ）。
+advise_conditions = dict(
     house=house,
     lai=lai,
     start_water_content=water_content_from_potential(potential_from_pf(start_pf)),
@@ -671,6 +763,63 @@ advice = advise(
     recipe_radiation_coef=recipe_coef,
     film_degradation_factor=film_factor,
 )
+advice = advise(forecast, **advise_conditions)
+
+# --- 気温・湿度・CO₂ を打ち替えたぶんを、レシピの水に効かせる（2026-11-07）---
+#
+# 【何が困っていたか】
+# レシピ側の1日の潅水量は「表の量 × (1+上乗せ) × 絞りの比」で決まる。
+# 表（transpiration_curve）は推定の気温・湿度で作っており、
+# 絞りの比（いまの10MJあたり ÷ 受け取った10MJあたり）は受け取った直後は 1。
+# だから、ここで気温・湿度を打ち替えて画面の10MJあたりが変わっても、
+# レシピの水の量は変わっていなかった
+# （11/7 快晴・中央で +3℃ のとき、画面 2.37 ／ レシピ 2.13 L/m²）。
+#
+# 【どう直したか】
+# 打ち替えた日だけ、レシピへ渡す表の全点に
+#     天気の比 ＝ 打ち替えた天気での蒸散 ÷ 推定の天気での蒸散
+# を掛ける。比は入れた日射のところで出す。日中に日射が外れてレシピ側で
+# 立て直すときも、この朝の比のまま掛かる（近似）。
+#
+# ★打ち替えていない日（3つの欄とも触っていない）は比を出さず、表をそのまま渡す。
+#   リンクは今までと1文字も変わらない。
+#
+# 【「触った」の見分け方】
+# 欄の値を、その欄が最初に作られたときの初期値（remember_first_default）と比べる。
+# 「いまの推定値」と比べてはいけない。日射を打ち替えると欄は推定し直されず
+# 古い値のまま残るので、触っていなくても違って見え、比が大きく出てしまう
+# （5/15 に日射を 3.6 MJ に打ち替えると、触っていないのに 2.6 倍になっていた）。
+#
+# 【比の分子】
+# 触った欄は打ち替えた値、触っていない欄は「いまの日射での推定値」で計算する。
+# 日射を打ち替えて古いまま残った欄を、レシピの水に持ち込まないため。
+# 日射を快晴の計算値のまま使う運用（2026-11-07 ユーザー決定）なら、
+# 古い欄は生じないので、画面の計算と同じ天気になる。
+first_defaults = st.session_state["first_defaults"]
+temp_touched = manual_temp != first_defaults[temp_key]
+rh_touched = manual_rh != first_defaults[rh_key]
+co2_touched = manual_co2 != first_defaults[co2_key]
+weather_overridden = temp_touched or rh_touched or co2_touched
+if weather_overridden:
+    intended_forecast = forecast_from_date(
+        radiation, target_date,
+        temp_c=manual_temp if temp_touched else auto.mean_temp_c,
+        relative_humidity=(
+            manual_rh / 100.0 if rh_touched else auto.mean_relative_humidity),
+        co2_ppm=manual_co2 if co2_touched else auto.mean_co2_ppm,
+    )
+    intended_transpiration = advise(
+        intended_forecast, **advise_conditions).transpiration_l_per_m2
+    estimated_transpiration = advise(auto, **advise_conditions).transpiration_l_per_m2
+    if estimated_transpiration <= 0.0:
+        raise ValueError(
+            f"推定の天気での蒸散量が {estimated_transpiration} L/m² で、"
+            f"打ち替えの比が出せない（日射 {radiation:.2f} MJ/m²・"
+            f"{target_date}・LAI {lai:.2f}）。"
+        )
+    weather_ratio = intended_transpiration / estimated_transpiration
+else:
+    weather_ratio = 1.0
 # ★入れた日射を渡して、同じくらいの明るさだった日だけを選んでもらう。
 # 渡さないと天気を問わない平均になり、快晴の計算値と曇りこみの平均を
 # 並べることになってしまう（10月なら 1.7 倍も違う）。
@@ -716,6 +865,12 @@ panel(
 # 日射ごとの蒸散量の表。レシピへ渡す（組み立ては第7節の末尾）。
 # ★ここで作るのは、下の「この日の前提条件」でも点数を見せるため。
 curve = transpiration_curve(day_of_year, lai, wind)
+# レシピへ渡すのは、気温・湿度・CO₂ の打ち替えを効かせた表（第2節の weather_ratio）。
+# 打ち替えていない日は curve そのもの（掛け算もしない＝数字が1桁もずれない）。
+curve_for_recipe = (
+    tuple(value * weather_ratio for value in curve)
+    if weather_overridden else curve
+)
 
 # ★液肥混入機レシピへのリンクは**第7節の末尾**に移した（2026-10-06）。
 #   N量もリンクで渡すようになり、それが決まるのは第7節だから。
@@ -1231,8 +1386,33 @@ with st.expander(
 #
 # ★中央と東の両方に入る。どれも面積あたりの値なのでハウスで変わらない。
 #   house はどちらのタブを開くかを決めるだけ。
+#
+# 【ハウスごとの割合】（2026-11-07 ユーザー指定）
+# 画面の一番上で 100% 以外を選んだハウスにだけ、次の2つを足す。
+#   pct_<ハウス>  … 潅水の割合 [%]（整数）
+#   nday_<ハウス> … そのハウスの1日のN量 [kg-N/10a]
+# 水はレシピ側で「10MJあたり ＝ need × 割合」として絞りの比に乗せる。
+# N量は core.salinity.daily_n_for_reduced_irrigation で、減らした水で
+# ECの帯にかけ直した値（帯に収まる限りN量は据え置き＝倍率を下げる。
+# 上限に当たったら上限で止める）。
+# 比較用の「EC目標から」では、ECを据え置くのでN量を割合どおりに減らす。
+# ★全ハウス 100% なら何も足さない。リンクは今までと1文字も変わらない。
 
-recipe_link = RECIPE_APP_URL + "?" + urlencode({
+house_n = {}            # ハウス → BandedDailyN（EC目標モードでは None）
+house_n_value = {}      # ハウス → レシピへ送る1日のN量 [kg-N/10a]
+for name, percent in house_percent.items():
+    if percent == 100:
+        continue
+    share = percent / 100.0
+    if use_ec_mode:
+        house_n[name] = None
+        house_n_value[name] = daily_n * share
+    else:
+        house_n[name] = daily_n_for_reduced_irrigation(
+            daily_n, irrigation_l, share, target_date.month, fert_n_fraction)
+        house_n_value[name] = house_n[name].daily_n_kg_per_10a
+
+recipe_params = {
     "house": house,
     "date": target_date.isoformat(),
     "eday": f"{advice.sensor_radiation_mj:.2f}",
@@ -1240,11 +1420,15 @@ recipe_link = RECIPE_APP_URL + "?" + urlencode({
     "leach": f"{leaching_percent:d}",
     "coef": f"{recipe_coef:.2f}",
     "film": f"{film_factor:.2f}",
-    "curve": ",".join(f"{value:.4f}" for value in curve),
+    "curve": ",".join(f"{value:.4f}" for value in curve_for_recipe),
     "nday": f"{daily_n:.4f}",
     "nweek": f"{fert_week.week_n_kg_per_10a:.3f}",
     "master": "n",
-})
+}
+for name, n_value in house_n_value.items():
+    recipe_params[f"pct_{name}"] = f"{house_percent[name]:d}"
+    recipe_params[f"nday_{name}"] = f"{n_value:.4f}"
+recipe_link = RECIPE_APP_URL + "?" + urlencode(recipe_params)
 
 recipe_note = (
     f"潅水 {advice.water_per_10mj_l_per_m2:.2f} L/m²/10MJ ／ "
@@ -1252,12 +1436,42 @@ recipe_note = (
     f"上乗せ {leaching_percent}% ／ "
     f"1日のN {daily_n:.3f} ／ 1週間のN {fert_week.week_n_kg_per_10a:.3f} kg-N/10a"
 )
+# 打ち替えを効かせた日と、ハウス別に減らした日は、ボタンの下に書き足す。
+# 黙って送る数字を変えないため。どちらも無い日は今までの一行のまま。
+if weather_overridden:
+    recipe_note += (
+        f"<br>気温・湿度・CO₂ の打ち替えで、レシピの水を "
+        f"<b>{weather_ratio:.2f} 倍</b>にして送る"
+    )
+for name, n_value in house_n_value.items():
+    banded_house = house_n[name]
+    if banded_house is None:
+        how = "ECは据え置き"
+    elif banded_house.clamped_by == "high":
+        how = f"ECの上限 {banded_house.feed_ec_ds_per_m:.2f} で止めた"
+    else:
+        how = f"N量は据え置き・EC {banded_house.feed_ec_ds_per_m:.2f}"
+    recipe_note += (
+        f"<br><b>{name} {house_percent[name]}%</b>：潅水 "
+        f"{advice.water_per_10mj_l_per_m2 * house_percent[name] / 100:.2f}"
+        f" L/m²/10MJ ／ 1日のN {n_value:.3f}（{how}）"
+    )
+
+# ボタンの2行目。ハウス別に変えたときは、何％で入るかを書く。
+if house_n_value:
+    houses_line = "・".join(
+        f"{name} {percent}%" for name, percent in house_percent.items()
+    ) + " で入る"
+else:
+    houses_line = "中央・東の両方にこの数字が入る"
 
 # 囲みのすぐ下
-st.markdown(recipe_button_html(recipe_link, recipe_note), unsafe_allow_html=True)
+st.markdown(recipe_button_html(recipe_link, recipe_note, houses_line),
+            unsafe_allow_html=True)
 # 画面の一番上（上で取っておいた場所に流し込む）
 recipe_button_top.markdown(
-    recipe_button_html(recipe_link, recipe_note), unsafe_allow_html=True)
+    recipe_button_html(recipe_link, recipe_note, houses_line),
+    unsafe_allow_html=True)
 
 st.caption(
     "★**量はN需要で決め、ECは帯で挟むだけ**。"

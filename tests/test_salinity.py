@@ -35,6 +35,7 @@ from config import (                                            # noqa: E402
 from core.salinity import (                                      # noqa: E402
     DailySaltInput,
     clamp_daily_n_to_ec_band,
+    daily_n_for_reduced_irrigation,
     daily_n_from_feed_ec,
     ec_1to5_to_saturated_extract,
     n_concentration_from_feed_ec,
@@ -529,6 +530,63 @@ for month in (9, 10, 11, 12, 1, 2, 3, 4, 5, 6):
     verdict = "運用が上限超え" if operated > high else "運用は帯の中"
     print(f"{month:>4}{low:>8.2f}{high:>8.2f}{operated:>9.2f}"
           f"{ece_high:>12.2f}{verdict:>14}")
+
+# =============================================================================
+print("=" * 80)
+print("12. ハウスごとに潅水を減らしたときのN量（2026-11-07）")
+# 水を減らしても、ECが帯に収まる限りN量はそのまま（倍率を下げる）。
+# 上限に当たったら上限で止める（倍率はそれ以上変わらず、N量のほうが減る）。
+print("=" * 80)
+
+# --- 12-1. 100% ならN量は変わらない ---
+same = daily_n_for_reduced_irrigation(n_inside, irrigation, 1.0, 5, n_fraction)
+check(abs(same.daily_n_kg_per_10a - n_inside) < 1e-12,
+      "割合 100% ならN量は変わらない",
+      f"{n_inside:.4f} → {same.daily_n_kg_per_10a:.4f} kg-N/10a")
+
+# --- 12-2. 帯に収まる限り、N量は据え置き・ECは 1/割合 倍 ---
+# 5月の帯は 0.40〜1.00。EC 0.80 のN量を 90% の水で流すと EC は上がるが帯の中
+mild = daily_n_for_reduced_irrigation(n_inside, irrigation, 0.9, 5, n_fraction)
+check(not mild.is_clamped and abs(mild.daily_n_kg_per_10a - n_inside) < 1e-12,
+      "90% にしても帯の中なら、N量は据え置き",
+      f"N量 {mild.daily_n_kg_per_10a:.4f} kg-N/10a・給液EC "
+      f"{inside.feed_ec_ds_per_m:.3f} → {mild.feed_ec_ds_per_m:.3f} dS/m")
+# N濃度（＝レシピの倍率の逆数）は 1/0.9 倍
+conc_100 = n_inside / irrigation
+conc_90 = mild.daily_n_kg_per_10a / (irrigation * 0.9)
+check(abs(conc_90 / conc_100 - 1 / 0.9) < 1e-12,
+      "そのときN濃度は 1/0.9 倍（倍率が 0.9 倍に下がる）",
+      f"{conc_90 / conc_100:.4f} 倍")
+
+# --- 12-3. 減らしたら上限に当たる → 上限で止め、N量のほうが減る ---
+n_near_top = daily_n_from_feed_ec(0.95, irrigation, n_fraction)
+top = daily_n_for_reduced_irrigation(n_near_top, irrigation, 0.9, 5, n_fraction)
+check(top.clamped_by == "high", "EC 0.95 のN量を 90% で流すと上限に当たる",
+      top.describe())
+check(abs(top.feed_ec_ds_per_m - FEED_EC_BAND_BY_MONTH[5][1]) < 1e-9,
+      "給液ECはちょうど上限で止まる", f"{top.feed_ec_ds_per_m:.3f} dS/m")
+check(n_near_top * 0.9 < top.daily_n_kg_per_10a < n_near_top,
+      "N量は減るが、1割までは減らない（上限までは濃くできる）",
+      f"{n_near_top:.4f} → {top.daily_n_kg_per_10a:.4f} kg-N/10a")
+
+# --- 12-4. 100% の時点で上限なら、N量は割合どおり減る（倍率は変わらない）---
+already = clamp_daily_n_to_ec_band(n_too_much, irrigation, 5, n_fraction)
+already_90 = daily_n_for_reduced_irrigation(
+    already.daily_n_kg_per_10a, irrigation, 0.9, 5, n_fraction)
+check(abs(already_90.daily_n_kg_per_10a
+          - already.daily_n_kg_per_10a * 0.9) < 1e-12,
+      "100% で上限に当たっていたら、90% でN量もちょうど 90%",
+      f"{already.daily_n_kg_per_10a:.4f} → "
+      f"{already_90.daily_n_kg_per_10a:.4f} kg-N/10a")
+
+# --- 12-5. 割合が範囲外ならエラー（黙って 100% にしない）---
+for bad in (0.0, -0.1, 2.5):
+    try:
+        daily_n_for_reduced_irrigation(n_inside, irrigation, bad, 5, n_fraction)
+    except ValueError as err:
+        check(True, f"割合 {bad} は ValueError になる", str(err).split("。")[0])
+    else:
+        check(False, f"割合 {bad} は ValueError になる", "例外が出なかった")
 
 # =============================================================================
 print()

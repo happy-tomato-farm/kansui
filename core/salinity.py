@@ -594,6 +594,66 @@ def clamp_daily_n_to_ec_band(
 
 
 # =============================================================================
+# 4-3. ハウスごとに潅水を減らしたときのN量（2026-11-07）
+# =============================================================================
+# 【やりたいこと】（ユーザー指定）
+# めやすアプリで出した潅水量を、ハウスによっては 90% などに減らして
+# 液肥混入機レシピへ送る。そのとき
+#   ・水は単純に減らす
+#   ・N量は、給液ECが帯に収まる限りそのまま（＝倍率を下げて濃くする）
+#   ・帯の上限に当たったら、そこで倍率を止める（＝N量のほうが減る）
+#
+# 【式】
+# 「100% のときのN量」を、減らした水で帯にかけ直すだけ。
+#   clamp_daily_n_to_ec_band(N, 潅水量 × 割合)
+# N量が同じで水が減れば給液ECは 1/割合 倍に上がる。上限を超えたら
+# 上限のECに戻すので、N濃度（＝レシピの倍率）はそこで止まる。
+#
+# 【下限に当たる場合】
+# 水を減らすとECは上がる向きなので、100% で帯の中なら下限には当たらない。
+# 100% の時点で下限で持ち上げてあった場合は、持ち上げたN量を据え置いて見直す
+# （ユーザーの言う「流す液肥の量を変えない」に合わせた）。
+# 作期を通した試算（2026-11-07、中央 90%・5日おき・快晴/平年/曇天 174通り）では
+# 下限に当たる日は無かった。
+
+def daily_n_for_reduced_irrigation(
+    daily_n_kg_per_10a: float,
+    irrigation_l_per_m2: float,
+    share: float,
+    month: int,
+    fertilizer_n_fraction: float,
+    band_by_month: dict = FEED_EC_BAND_BY_MONTH,
+    ec_coefficient: float = FERTILIZER_EC_DS_PER_M_PER_G_PER_L,
+    raw_water_ec_ds_per_m: float = RAW_WATER_EC_DS_PER_M,
+) -> BandedDailyN:
+    """潅水を `share` 倍にしたハウスの、1日のN量を返す。
+
+    Args:
+        daily_n_kg_per_10a: 100% のときのN量 [kg-N/10a]（帯で挟んだあとの値）
+        irrigation_l_per_m2: 100% のときの潅水量 [L/m²]
+        share: 潅水の割合（0.9 なら 90%）。0 より大きく 2 以下
+        month: 月（1〜12）。帯は月ごとに違う
+        fertilizer_n_fraction: 肥料のN比
+
+    Returns:
+        減らした水で帯にかけ直した結果。`daily_n_kg_per_10a` がレシピへ送る値、
+        `feed_ec_ds_per_m` がそのハウスの給液EC、`clamped_by` が帯に当たったか。
+
+    Raises:
+        ValueError: share が範囲外のとき（打ち間違いを黙って通さないため）
+    """
+    if not (0.0 < share <= 2.0):
+        raise ValueError(
+            f"潅水の割合 {share} が範囲外（0 より大きく 2 以下のはず）。"
+            f"90% なら 0.9 を渡す。"
+        )
+    return clamp_daily_n_to_ec_band(
+        daily_n_kg_per_10a, irrigation_l_per_m2 * share, month,
+        fertilizer_n_fraction, band_by_month, ec_coefficient,
+        raw_water_ec_ds_per_m)
+
+
+# =============================================================================
 # 5. 根圏の塩類収支（core/soil_nitrogen.py と同じ作り）
 # =============================================================================
 # 塩も「よく混ざった水槽」で追う。Nとの違いは2つ。
