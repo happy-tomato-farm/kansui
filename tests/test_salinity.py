@@ -197,12 +197,12 @@ for n_mg in (18.0, 50.0, 111.0, 200.0):
     print(f"{n_mg:>9.0f}{n_mg / 1000.0 / 0.10:>9.2f}{ec:>9.2f}")
 
 # 原水のECが切片になっていること
-check(abs(feed_ec_from_n_concentration(0.0, 0.10) - 0.15) < 1e-12,
+check(abs(feed_ec_from_n_concentration(0.0, 0.10) - RAW_WATER_EC_DS_PER_M) < 1e-12,
       "N濃度ゼロなら給液ECは原水のECになる",
       f"{feed_ec_from_n_concentration(0.0, 0.10):.3f} dS/m")
 # N濃度に比例すること（切片を引けば）
-a = feed_ec_from_n_concentration(100.0, 0.10) - 0.15
-b = feed_ec_from_n_concentration(200.0, 0.10) - 0.15
+a = feed_ec_from_n_concentration(100.0, 0.10) - RAW_WATER_EC_DS_PER_M
+b = feed_ec_from_n_concentration(200.0, 0.10) - RAW_WATER_EC_DS_PER_M
 check(abs(b - 2 * a) < 1e-12, "N濃度に比例する", f"{a:.3f} → {b:.3f}")
 
 print()
@@ -211,7 +211,7 @@ print()
 print(f"{'給液EC':>9}{'N濃度':>10}{'潅水 1.12':>12}{'潅水 5.88':>12}")
 print(f"{'dS/m':>9}{'mg-N/L':>10}{'kg-N/10a':>12}{'kg-N/10a':>12}")
 worst = 0.0
-for ec in (0.44, 0.47, 1.02, 1.93, 2.50):
+for ec in (0.40, 0.43, 0.85, 1.55, 2.50):
     n_mg = n_concentration_from_feed_ec(ec, 0.10)
     # 往復するか（EC → N濃度 → EC）
     back = feed_ec_from_n_concentration(n_mg, 0.10)
@@ -236,9 +236,9 @@ check(abs(b - 2 * a) < 1e-12,
       f"N量が増減する」と書いているのと同じ作り")
 
 print()
-print("  実績の運用値（12月 EC 1.93・潅水 1.12 ／ 5月 EC 0.47・潅水 5.88）:")
-winter_n = daily_n_from_feed_ec(1.93, 1.12, 0.10)
-spring_n = daily_n_from_feed_ec(0.47, 5.88, 0.10)
+print("  実績の運用値（12月 EC 1.55・潅水 1.12 ／ 5月 EC 0.43・潅水 5.88）:")
+winter_n = daily_n_from_feed_ec(1.55, 1.12, 0.10)
+spring_n = daily_n_from_feed_ec(0.43, 5.88, 0.10)
 print(f"    12月 {winter_n:.3f} kg-N/10a（実績 0.164）")
 print(f"     5月 {spring_n:.3f} kg-N/10a（実績 0.140）")
 check(abs(winter_n - 0.164) < 0.05 and abs(spring_n - 0.140) < 0.05,
@@ -306,9 +306,12 @@ print()
 print(f"{'時期':<10}{'根圏EC':>9}{'潜在蒸散':>10}{'駆動力の減り':>13}"
       f"{'失う蒸散':>10}")
 print(f"{'':<10}{'dS/m':>9}{'mm/日':>10}{'%':>13}{'mm/日':>10}")
+# 根圏ECは 2026-11-14 に実測の係数 1.0・原水 0.18 で出し直した値
+# （もとは推定の 1.3・0.15 で 冬 4.74・春 2.70 だった）
+WINTER_ROOT_EC, SPRING_ROOT_EC = 4.36, 2.29
 cases = [
-    ("冬（12〜2月）", 4.74, 1.45),
-    ("春（4〜6月）", 2.70, 4.88),
+    ("冬（12〜2月）", WINTER_ROOT_EC, 1.45),
+    ("春（4〜6月）", SPRING_ROOT_EC, 4.88),
 ]
 lost_by_season = {}
 for label, ec, potential in cases:
@@ -326,8 +329,8 @@ check(winter_lost < spring_lost,
       f"→ ECの負担を「水が要らない時期」に置く運用は筋が通っている")
 
 # もし冬と春のECを入れ替えたらどうなるか
-swapped_winter = 1.45 * (1.0 - uptake_driving_force_ratio(matric_fc, 2.70))
-swapped_spring = 4.88 * (1.0 - uptake_driving_force_ratio(matric_fc, 4.74))
+swapped_winter = 1.45 * (1.0 - uptake_driving_force_ratio(matric_fc, SPRING_ROOT_EC))
+swapped_spring = 4.88 * (1.0 - uptake_driving_force_ratio(matric_fc, WINTER_ROOT_EC))
 print()
 print(f"  もし冬と春のECを入れ替えたら: 冬 {swapped_winter:.2f} ／ "
       f"春 {swapped_spring:.2f} mm/日")
@@ -513,12 +516,17 @@ for label, args in (
     else:
         check(False, f"{label} は ValueError になる", "例外が出なかった")
 
-# --- 11-8. 12月の運用値は帯の上限を超えていること（いまの管理より下げる向き）---
-check(OPERATED_FEED_EC_BY_MONTH[12] > FEED_EC_BAND_BY_MONTH[12][1],
-      "12月の運用値は帯の上限を超えている（帯は下げる向きに効く）",
-      f"運用 {OPERATED_FEED_EC_BY_MONTH[12]:.2f} > "
-      f"上限 {FEED_EC_BAND_BY_MONTH[12][1]:.2f} dS/m。"
-      f"★根圏ECの濃縮倍率は実測していないので暫定")
+# --- 11-8. 運用値はどの月も帯の中に収まっていること ---
+# ★2026-11-14 に改めた。それまでは「12月の運用値 1.93 は上限 1.60 を超えている」
+#   ことを確かめていたが、推定の係数 1.3 で逆算した運用値で比べていたため。
+#   実測の係数 1.0・原水 0.18 で出し直すと 12月は 1.55 で帯の中だった。
+for month in (9, 10, 11, 12, 1, 2, 3, 4, 5, 6):
+    low, high = FEED_EC_BAND_BY_MONTH[month]
+    operated = OPERATED_FEED_EC_BY_MONTH[month]
+    check(low <= operated <= high,
+          f"{month}月の運用値は帯の中",
+          f"運用 {operated:.2f}／帯 {low:.2f}〜{high:.2f} dS/m。"
+          f"★根圏ECの濃縮倍率は実測していないので暫定")
 
 # 月別の帯と運用値を並べて見せる
 print(f"{'月':>4}{'下限':>8}{'上限':>8}{'運用値':>9}{'上限でのECe':>12}{'判定':>14}")
