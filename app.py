@@ -1283,7 +1283,10 @@ panel(
     <div style="font-size:2.2rem; font-weight:800; line-height:1.2;">
       {daily_n:.3f} <span style="font-size:1.1rem">kg-N/10a</span>
     </div>
-    <div style="margin:0.3rem 0 0.7rem 0;">「1日に流したいN量」の欄に入れる</div>
+    <div style="margin:0.3rem 0 0.7rem 0;">「1日に流したいN量」の欄に入れる。
+      <b>元肥を引く前の値</b>で、レシピの設定に登録した元肥のぶんは
+      レシピ側で引く（作期の総量
+      {fert_advice.season_fertilizer_kg_per_10a:.1f} kg-N/10a に対する割合で）</div>
     <div style="font-size:1.5rem; font-weight:800; line-height:1.2;">
       {fert_week.week_n_kg_per_10a:.3f}
       <span style="font-size:1rem">kg-N/10a ／ 1週間</span>
@@ -1425,6 +1428,11 @@ recipe_params = {
     "nday": f"{daily_n:.4f}",
     "nweek": f"{fert_week.week_n_kg_per_10a:.3f}",
     "master": "n",
+    # 作期に入れるNの総量（元肥＋追肥）。2026-11-14 追加。
+    # nday・nweek は元肥を引く前の値なので、レシピ側が登録してある元肥を
+    # 「× (総量 − 元肥) ÷ 総量」で引く。元肥は作期ごとにレシピの設定に登録する
+    # （潅水アプリは設定を覚えておけないので、引くのはレシピ側）。
+    "nsaku": f"{fert_advice.season_fertilizer_kg_per_10a:.2f}",
 }
 for name, n_value in house_n_value.items():
     recipe_params[f"pct_{name}"] = f"{house_percent[name]:d}"
