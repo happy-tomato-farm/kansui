@@ -33,6 +33,12 @@ from urllib.parse import urlencode
 
 import streamlit as st
 
+from browser_memory import (
+    catch_missed_edit,
+    key_and_value,
+    remember_input,
+    sync_with_browser,
+)
 from config import (
     CLOUDY_TAU,
     COVER_TRANSMITTANCE,
@@ -101,6 +107,12 @@ M2_PER_10A = 1000.0
 
 #: 1週間のN量を見るときの日数。レシピ側が nweek を 7 で割るので 7 に揃える。
 WEEK_DAYS = 7
+
+#: 日本時間（世界標準時より9時間進んでいる）。
+#: 【なぜ要るのか】（2026-12-11）
+#: 公開先のサーバーの時計は世界標準時なので、dt.date.today() のままだと
+#: 日本の 0:00〜8:59 に開いたとき、日付が前の日になってしまう。
+JST = dt.timezone(dt.timedelta(hours=9))
 
 #: 液肥混入機レシピアプリの場所。朝の数字をここへ渡す。
 RECIPE_APP_URL = "https://happy-tomato-farm.github.io/ekihi/"
@@ -303,6 +315,12 @@ def recipe_button_html(
 
 st.title("💧 今日の潅水量のめやす")
 
+# 前に入れた「葉の枚数」「葉1枚の面積」を、この端末（ブラウザ）から読む。
+# 覚えるのはこの2つだけ（2026-12-11 ユーザー指定）。
+remembered_inputs = sync_with_browser()
+if st.session_state["memory_problem"]:
+    st.warning(st.session_state["memory_problem"])
+
 # --- 液肥混入機レシピへのボタン（画面の一番上）---
 #
 # ★中身はまだ作れない。リンクに載せる数字（潅水量・N量）が決まるのは
@@ -343,7 +361,8 @@ for column, name in zip(percent_columns, HOUSE_SPECS):
         )
     house_percent[name] = chosen
 
-today = dt.date.today()
+today = dt.datetime.now(JST).date()
+today_label = f"{today.month}/{today.day}"
 
 row = st.columns([1.2, 1, 1.4])
 with row[0]:
@@ -534,6 +553,7 @@ default_inside = preset_values.get(preset, clear_mj)
 #
 # ★置き場所を変えただけ。入力欄の中身（範囲・初期値・key）と、
 #   値が決まる順番（日射 → 葉 → 推定の気温・湿度 → 打ち替え）は変えていない。
+#   （葉の2つは 2026-12-11 から、前に入れた値を端末が覚える。browser_memory.py）
 #   スマホの幅では st.columns が縦1列に積まれる。
 
 st.divider()
@@ -576,28 +596,58 @@ with bottom[1]:
 leaf_row = st.columns(2)
 with leaf_row[0]:
     st.markdown("**② 葉の枚数 [枚/m²]**")
+    # 一度でも打ち替えたら、次に開いたときも（日付を変えても）その値を使う。
+    # まだ一度も打ち替えていない端末では、作業計画の値が入る。
+    remembered_leaves = remembered_inputs.get("leaves")
+    leaves_key, leaves_value = key_and_value(
+        "leaves", f"leaves_{target_date}", remembered_leaves,
+        float(round(planned_leaves, 1)))
     leaves_per_m2 = st.number_input(
         "葉の枚数", min_value=8.0, max_value=48.0,
-        value=float(round(planned_leaves, 1)), step=0.5, format="%.1f",
+        value=leaves_value, step=0.5, format="%.1f",
         label_visibility="collapsed",
-        key=f"leaves_{target_date}",
+        key=leaves_key,
+        on_change=remember_input,
+        args=("leaves", leaves_key, today_label),
         help=(
-            "8〜48 の範囲。作業計画シート「葉枚数管理／必要枚数/㎡」の"
-            "週ごとの目標値。初期値は日付から引いている。"
+            "8〜48 の範囲。打ち替えた値はこの端末が覚えていて、"
+            "次に開いたときも入っている。まだ打ち替えていなければ、"
+            "作業計画シート「葉枚数管理／必要枚数/㎡」の週ごとの目標値が入る"
+            "（冬16枚→春40枚と倍以上動く）。"
         ),
     )
-    st.caption(
-        f"作業計画（週{target_date.isocalendar()[1]}）の目標は "
-        f"**{planned_leaves:.1f} 枚/m²**。冬16枚→春40枚と倍以上動く。"
+    catch_missed_edit(
+        "leaves", leaves_key, leaves_per_m2, leaves_value, today_label)
+    # 打ち替えた値が残るようになったので、作業計画の枚数と見比べられるよう、
+    # 欄のすぐ下に、ほかの説明より濃い字で出す（2026-12-11 ユーザー指定）。
+    st.markdown(
+        f"作業計画の枚数（週{target_date.isocalendar()[1]}）："
+        f"**{planned_leaves:.1f} 枚/m²**"
     )
+    if remembered_leaves is not None:
+        st.caption(f"{remembered_leaves['day']} に入れた値を使っている。")
 with leaf_row[1]:
     st.markdown("**③ 葉1枚の面積 [m²]**")
+    remembered_area = remembered_inputs.get("leaf_area")
+    area_key, area_value = key_and_value(
+        "leaf_area", "leaf_area", remembered_area,
+        float(LEAF_AREA_PER_LEAF_M2))
     leaf_area = st.number_input(
         "葉1枚の面積", min_value=0.06, max_value=0.22,
-        value=float(LEAF_AREA_PER_LEAF_M2), step=0.01, format="%.2f",
+        value=area_value, step=0.01, format="%.2f",
         label_visibility="collapsed",
-        help="0.06〜0.22 の範囲。★実測してほしい値。結果にいちばん効く。",
+        key=area_key,
+        on_change=remember_input,
+        args=("leaf_area", area_key, today_label),
+        help=(
+            "0.06〜0.22 の範囲。★実測してほしい値。結果にいちばん効く。"
+            "打ち替えた値はこの端末が覚えていて、次に開いたときも入っている。"
+        ),
     )
+    catch_missed_edit(
+        "leaf_area", area_key, leaf_area, area_value, today_label)
+    if remembered_area is not None:
+        st.caption(f"{remembered_area['day']} に入れた値を使っている。")
     lai = leaves_per_m2 * leaf_area
     st.caption(f"**LAI = {lai:.2f}**（葉の枚数 × 葉1枚の面積）")
     if lai > 5.0:
