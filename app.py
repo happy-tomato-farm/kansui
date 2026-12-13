@@ -46,12 +46,14 @@ from config import (
     HOUSE_SPECS,
     FEED_EC_BAND_BY_MONTH,
     FEED_EC_CONCENTRATION_FACTOR_ASSUMED,
+    FERTILIZER_EC_DS_PER_M_PER_G_PER_L,
     FERTILIZER_N_EFFICIENCY,
     FERTILIZER_N_FRACTION_DEFAULT,
     FIELD_CAPACITY_POTENTIAL_J_PER_KG,
     LEACHING_FRACTION,
     LEAF_AREA_PER_LEAF_M2,
     OPERATED_FEED_EC_BY_MONTH,
+    RAW_WATER_EC_DS_PER_M,
     RECIPE_RADIATION_COEF,
     ROOT_SYSTEM_MAX_UPTAKE_MM_PER_DAY,
     ROOT_ZONE_DEPTH_M,
@@ -1483,6 +1485,14 @@ recipe_params = {
     # 「× (総量 − 元肥) ÷ 総量」で引く。元肥は作期ごとにレシピの設定に登録する
     # （潅水アプリは設定を覚えておけないので、引くのはレシピ側）。
     "nsaku": f"{fert_advice.season_fertilizer_kg_per_10a:.2f}",
+    # 給液ECの上限と、ECを出す2つの定数。2026-12-13 追加。
+    # この画面の帯の判定は欄の気温・湿度（日射を打ち替えても快晴のまま）の水で
+    # 計算しているので、暗い日はレシピが実際に流す水より多めの水で見てしまう。
+    # レシピ側で実際の水から給液ECを出し、上限を超えたら倍率をそこで止める。
+    # 上限の表は config.FEED_EC_BAND_BY_MONTH の1か所だけに置き、レシピに写しは作らない。
+    "ecmax": f"{band_high:.2f}",
+    "ecw": f"{RAW_WATER_EC_DS_PER_M:.2f}",
+    "eck": f"{FERTILIZER_EC_DS_PER_M_PER_G_PER_L:.2f}",
 }
 for name, n_value in house_n_value.items():
     recipe_params[f"pct_{name}"] = f"{house_percent[name]:d}"
