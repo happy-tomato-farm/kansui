@@ -260,6 +260,8 @@ MONTHLY_MEAN_RADIATION_MJ: dict[int, float] = {
 #: 窓が広がって朝夕のばらつきが入るぶん、日ごとの平均が季節の曲線から
 #: 外れやすくなるため。だが目的は蒸散量を当てることであって、
 #: 入力値そのものの当てはまりではない。下流の成績で判断すること。
+#: （これは平均を取る時間帯を選んだときの話。係数と式の形は、入力の実測だけで
+#:   決める。蒸散に合わせて係数を動かすと帳尻合わせになる）
 
 #: 調和関数の係数。並びは [定数, sin(θ), cos(θ), sin(2θ), cos(2θ)]。
 #: θ = 2π × 通日 / 365.25
@@ -278,20 +280,27 @@ MONTHLY_MEAN_RADIATION_MJ: dict[int, float] = {
 #:   日中の気温  1.23 ℃      夜の気温  1.03 ℃
 #:   日中の ea   0.188 kPa   夜の ea   0.143 kPa
 #:   日中のCO2   82.1 ppm    夜のCO2   74.9 ppm
+#:
+#: 【2026-12-25 に当てはめ直した】
+#: 今作（2026年9月〜12月22日）の記録も足し、実測371日で合わせた。
+#: 道具は tools/気温湿度CO2を当てはめ直す.py。
+#: ★帳尻合わせをしない。気温は気温の実測、CO2 はCO2の実測に合わせ、
+#:   式の形も「その入力自身の外れ」だけで選んだ。蒸散量は見ていない。
+#: radiation_mj（平年の日射）は変えていない。施肥Nの配分にも使うため。
 HARMONIC_COEFFICIENTS: dict[str, list[float]] = {
     # 日射だけは24時間の積算なので、窓を変えても値は同じ。
     "radiation_mj": [9.00289, 2.70096, -2.42777, -0.82946, -0.00510],
-    "temp_c": [21.77877, -0.97899, -2.29576, 0.63724, 0.52860],
-    "ea_kpa": [1.94372, -0.27169, -0.24689, 0.23352, 0.11321],
+    "temp_c": [22.07235, -1.42372, -2.68940, 1.04346, 0.41012],
+    "ea_kpa": [1.96989, -0.30789, -0.28890, 0.27740, 0.11172],
     # ★CO2 だけは日射に対して直線ではない。下の CO2_RADIATION_RESPONSE と
-    #   セットで使う（この係数は指数項と同時に解いたもの）。
-    "co2_ppm": [464.99124, 33.75404, 111.83040, 6.10927, 25.79224],
+    #   セットで使う（この係数は指数項・今作のずれと同時に解いたもの）。
+    "co2_ppm": [472.76024, 25.56920, 103.81359, 17.15654, 26.81927],
     # 表示用。蒸散の計算には ea_kpa を使う。
-    "rh": [0.74320, -0.05341, 0.00896, 0.05446, 0.01835],
+    "rh": [0.73865, -0.04643, 0.01321, 0.04958, 0.02085],
     # 夜（日没〜日の出）。暖房の設定温度がそのまま出ている。
-    "night_temp_c": [16.84740, -2.24999, -3.81500, 2.03915, 0.77151],
-    "night_ea_kpa": [1.69018, -0.26598, -0.39187, 0.27362, 0.07805],
-    "night_co2_ppm": [610.77696, 25.45644, 174.47879, 22.68490, 18.08976],
+    "night_temp_c": [17.08740, -2.57167, -4.03379, 2.28069, 0.70356],
+    "night_ea_kpa": [1.73030, -0.31566, -0.43434, 0.32483, 0.08223],
+    "night_co2_ppm": [614.57395, 20.20528, 167.31669, 30.22075, 19.30119],
 }
 
 #: 平年の日射からのずれ1MJあたり、気温・湿度を動かす量。
@@ -299,9 +308,28 @@ HARMONIC_COEFFICIENTS: dict[str, list[float]] = {
 #: 夜の項目は日射でほとんど動かないので入れていない（上のコメント参照）。
 #: CO2 は直線では表せないので、下の CO2_RADIATION_RESPONSE で別扱い。
 RADIATION_SLOPES: dict[str, float] = {
-    "temp_c": 0.36107,
-    "ea_kpa": -0.00187,
-    "rh": -0.01606,
+    "temp_c": 0.40796,
+    "ea_kpa": -0.00017,
+    "rh": -0.01772,
+}
+
+#: 上の傾きに足す「冬の傾き」。傾き ＝ RADIATION_SLOPES ＋ この値 × cosθ
+#: （cosθ は真冬に +1、真夏に −1）。
+#:
+#: 【なぜ要るか】（2026-12-25）
+#: 冬は換気を絞っているので、日が照ったぶんだけ気温が上がる。
+#: 春は天窓を開けるので、同じ日射でも気温が上がりにくい。
+#: 傾きを1年中同じにすると、冬の暗い日の気温を1.4℃高く見ていた
+#: （直したあとは0.5℃）。冬の晴れの日は 0.3℃低い → 0.2℃低い で、あまり変わらない。
+#:
+#: 【当たり（2週間ずつ抜いて予測した外れ、11〜2月）】
+#:             傾き一定   冬の傾きつき
+#:   気温        0.89 ℃     0.76 ℃
+#:   水蒸気圧    0.130      0.127 kPa
+RADIATION_SLOPES_WINTER: dict[str, float] = {
+    "temp_c": 0.12000,
+    "ea_kpa": 0.00556,
+    "rh": -0.00378,
 }
 
 #: CO2 が日射に対してどう動くか。★直線ではなく指数で減衰する。
@@ -331,9 +359,62 @@ RADIATION_SLOPES: dict[str, float] = {
 #: 入れていない。改善がわずか（残差RMS 74.9 → 73.7）で、夜は気孔が
 #: 閉じていて蒸散にほとんど効かないため。
 CO2_RADIATION_RESPONSE = {
-    "AMPLITUDE_PPM": 324.098,   # 日射ゼロのときの上乗せ [ppm]
+    "AMPLITUDE_PPM": 321.992,   # 日射ゼロのときの上乗せ [ppm]
     "SCALE_MJ": 4.0,            # この日射量ごとに 1/e に減る [MJ/m²]
 }
+
+
+@dataclass(frozen=True)
+class Co2Departure:
+    """ある期間の CO2 が、上の式（去年の作期の水準）からどれだけずれているか。
+
+    日中のずれ ＝ day_ppm ＋ dark_ppm × exp( −日射 / SCALE_MJ )
+    夜のずれ   ＝ night_ppm
+    """
+
+    day_ppm: float
+    dark_ppm: float
+    night_ppm: float
+    first_date: dt.date   # この日から
+    last_date: dt.date    # この日まで使う（両端を含む）
+
+
+#: 今作（2026-27）の CO2 のずれ。実測から求めた値。
+#:
+#: 【実測で見えたこと】（2026年10月〜12月22日）
+#: 去年の式とくらべて、暗い日の日中が約140 ppm、夜が 50〜110 ppm 低い。
+#: 晴れの日の換気中の値は去年と同じくらいなので、センサーのずれではなさそう。
+#: CO2 が低いと気孔が開くので、蒸散はそのぶん増える。
+#:
+#: 【理由はグロウの動かし方】（2026-12-25 ユーザー回答）
+#: 今作は、曇りの日はグロウを動かしていない。止める時刻も早くなった。
+#: 記録でも、11月の暗い日の昼は 去年 700〜860 ppm・今年 430〜470 ppm、
+#: 晴れの日は今年だけ14時から下がる（11月14時 去年507・今年442 ppm）。
+#: ★曇りの日にも動かす運転に戻したら、このずれは外すこと。
+#:
+#: 【当たり（2週間ずつ抜いて予測した外れ、今作の11〜12月）】
+#:             ずれ無し   ずれあり
+#:   日中CO2    90 ppm     73 ppm
+#:   夜のCO2    93 ppm     83 ppm
+#:
+#: 【★2月末までしか使わない】
+#: 秋と冬の記録だけで求めたので、換気の増える春へは延ばさない。
+#: 3月より前に 1〜2月の記録で当てはめ直すこと
+#: （tools/気温湿度CO2を当てはめ直す.py）。
+CO2_DEPARTURE_THIS_SEASON = Co2Departure(
+    day_ppm=30.201,
+    dark_ppm=-293.954,
+    night_ppm=-78.928,
+    first_date=dt.date(2026, 9, 1),
+    last_date=dt.date(2027, 2, 28),
+)
+
+
+def co2_departure_for_date(date: dt.date) -> Co2Departure | None:
+    """その日に使う CO2 のずれを返す。使う期間の外なら None。"""
+    departure = CO2_DEPARTURE_THIS_SEASON
+    in_use = departure.first_date <= date <= departure.last_date
+    return departure if in_use else None
 
 
 def _harmonic_value(day_of_year: int, coefficients: list[float]) -> float:
@@ -393,6 +474,7 @@ def forecast_from_day_of_year(
     temp_c: float | None = None,
     relative_humidity: float | None = None,
     co2_ppm: float | None = None,
+    co2_departure: Co2Departure | None = None,
 ) -> DayForecast:
     """日射と日付から見込みを組み立てる。省いた項目は実測から推定する。
 
@@ -405,6 +487,8 @@ def forecast_from_day_of_year(
         temp_c: 日中の平均気温 [℃]。省くと推定する。
         relative_humidity: 日中の平均相対湿度 [0〜1]。省くと推定する。
         co2_ppm: 日中の平均CO2 [ppm]。省くと推定する。
+        co2_departure: その作の CO2 のずれ。通日だけでは年が分からないので、
+            日付の分かる forecast_from_date から渡す。省くとずれ無し。
     """
     if not 1 <= day_of_year <= 366:
         raise ValueError(
@@ -418,24 +502,31 @@ def forecast_from_day_of_year(
     def estimate(key: str, bound_key: str) -> float:
         """季節の曲線に、その日の明るさによる補正を足す。"""
         seasonal = _harmonic_value(day_of_year, HARMONIC_COEFFICIENTS[key])
-        value = seasonal + RADIATION_SLOPES[key] * brightness
+        winter = math.cos(2.0 * math.pi * day_of_year / 365.25)
+        slope = RADIATION_SLOPES[key] + RADIATION_SLOPES_WINTER[key] * winter
+        value = seasonal + slope * brightness
         low, high = NORM_BOUNDS[bound_key]
         return min(max(value, low), high)
 
-    def estimate_night(key: str, bound_key: str) -> float:
+    def estimate_night(key: str, bound_key: str, departure: float = 0.0) -> float:
         """夜の値。日射の項を持たない（夜は日射と無関係なため）。"""
-        value = _harmonic_value(day_of_year, HARMONIC_COEFFICIENTS[key])
+        value = _harmonic_value(day_of_year, HARMONIC_COEFFICIENTS[key]) + departure
         low, high = NORM_BOUNDS[bound_key]
         return min(max(value, low), high)
 
     def estimate_co2() -> float:
         """日中のCO2。日射に対して指数で減衰する（上のコメント参照）。"""
         seasonal = _harmonic_value(day_of_year, HARMONIC_COEFFICIENTS["co2_ppm"])
-        buildup = CO2_RADIATION_RESPONSE["AMPLITUDE_PPM"] * math.exp(
+        darkness = math.exp(
             -sensor_radiation_mj / CO2_RADIATION_RESPONSE["SCALE_MJ"]
         )
+        buildup = CO2_RADIATION_RESPONSE["AMPLITUDE_PPM"] * darkness
+        departure = (
+            0.0 if co2_departure is None
+            else co2_departure.day_ppm + co2_departure.dark_ppm * darkness
+        )
         low, high = NORM_BOUNDS["CO2_PPM"]
-        return min(max(seasonal + buildup, low), high)
+        return min(max(seasonal + buildup + departure, low), high)
 
     # 日射を配る時間帯は、その日の実際の日の出〜日没にする。
     # 推定した気温・湿度も同じ時間帯の平均として当てはめてあるので、
@@ -464,7 +555,9 @@ def forecast_from_day_of_year(
         mean_vapor_pressure_kpa=vapor_pressure,
         night_temp_c=estimate_night("night_temp_c", "NIGHT_TEMP_C"),
         night_vapor_pressure_kpa=estimate_night("night_ea_kpa", "NIGHT_EA_KPA"),
-        night_co2_ppm=estimate_night("night_co2_ppm", "NIGHT_CO2_PPM"),
+        night_co2_ppm=estimate_night(
+            "night_co2_ppm", "NIGHT_CO2_PPM",
+            0.0 if co2_departure is None else co2_departure.night_ppm),
     )
 
 
@@ -475,10 +568,14 @@ def forecast_from_date(
     relative_humidity: float | None = None,
     co2_ppm: float | None = None,
 ) -> DayForecast:
-    """日付（datetime.date）から見込みを組み立てる。ふだんはこれを使う。"""
+    """日付（datetime.date）から見込みを組み立てる。ふだんはこれを使う。
+
+    年が分かるので、その作の CO2 のずれ（CO2_DEPARTURE_THIS_SEASON）も入る。
+    """
     return forecast_from_day_of_year(
         sensor_radiation_mj, date.timetuple().tm_yday,
         temp_c=temp_c, relative_humidity=relative_humidity, co2_ppm=co2_ppm,
+        co2_departure=co2_departure_for_date(date),
     )
 
 

@@ -66,10 +66,11 @@ from config import (
 )
 
 from core.advisor import (
+    CO2_DEPARTURE_THIS_SEASON,
     MONTHS_WITH_WEAK_DATA,
     advise,
+    co2_departure_for_date,
     forecast_from_date,
-    forecast_from_day_of_year,
     normal_radiation_mj,
 )
 from core.canopy import leaf_count_per_m2
@@ -137,7 +138,7 @@ RADIATION_GRID_MJ = (
 
 @st.cache_data(show_spinner="液肥レシピへ渡す表を作っている…")
 def transpiration_curve(
-    day_of_year: int, lai: float, wind_speed_m_per_s: float,
+    date: dt.date, lai: float, wind_speed_m_per_s: float,
 ) -> tuple[float, ...]:
     """日射の格子ごとの予測蒸散量 [L/m²] を並べて返す。
 
@@ -170,7 +171,7 @@ def transpiration_curve(
     """
     return tuple(
         advise(
-            forecast_from_day_of_year(mj, day_of_year),
+            forecast_from_date(mj, date),
             lai=lai,
             wind_speed_m_per_s=wind_speed_m_per_s,
         ).transpiration_l_per_m2
@@ -774,6 +775,20 @@ with st.expander(
             key=co2_key,
             help="300〜1500 の範囲。",
         )
+        # 今作のCO₂のずれ（core/advisor.py）は期限つき。いつまで効くかを見せる。
+        departure_until = CO2_DEPARTURE_THIS_SEASON.last_date
+        if co2_departure_for_date(target_date) is not None:
+            st.caption(
+                "推定値は今作の実測に合わせてある"
+                f"（{departure_until.month}月{departure_until.day}日まで）。"
+                "くもりの日はグロウを動かさない前提。"
+            )
+        else:
+            st.caption(
+                "推定値は去年の作期の水準。今作に合わせた分は"
+                f" {departure_until.year}年{departure_until.month}月"
+                f"{departure_until.day}日で終わっている。"
+            )
 
 # 日射の読みかえ結果
 # 外の日射は物理の透過率で、実質日射はレシピの取り決めで割る。別の仕事なので別の値。
@@ -916,7 +931,7 @@ panel(
 
 # 日射ごとの蒸散量の表。レシピへ渡す（組み立ては第7節の末尾）。
 # ★ここで作るのは、下の「この日の前提条件」でも点数を見せるため。
-curve = transpiration_curve(day_of_year, lai, wind)
+curve = transpiration_curve(target_date, lai, wind)
 # レシピへ渡すのは、気温・湿度・CO₂ の打ち替えを効かせた表（第2節の weather_ratio）。
 # 打ち替えていない日は curve そのもの（掛け算もしない＝数字が1桁もずれない）。
 curve_for_recipe = (
