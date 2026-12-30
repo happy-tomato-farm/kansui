@@ -1441,6 +1441,17 @@ with st.expander(
 #   nday   … その日のN量 [kg-N/10a]。ECの帯で挟んだあとの値
 #   nweek  … 1週間の目標 [kg-N/10a]（快晴が7日つづいた場合）
 #   master … どれを「主」にするか。**"n"（nday）を主にする**
+#   nmjd / nmj … ハウス内の日射 1 MJ あたりのN量 [g-N/10a] を週ごとに並べた表
+#            （2026-12-30 追加）。レシピ側が「11月1日から要る量」を出すのに使う。
+#
+# 【nmj：足りない分をレシピ側で補うための表】（2026-12-30 ユーザー承認）
+# 潅水しなかった日はNも入らないので、暗い日が続くと計画より少なくなる。
+# レシピ側は「その日の日射 × この表」を11月1日から足して要る量を出し、記録にある
+# 入れた量との差がたまっていたら、給液ECを1回に 0.1 dS/m までゆっくり上げて補う。
+# 記録と日ごとの日射を持っているのはレシピ側なので、差し引きは向こうでやる。
+# 施肥の式（葉の枚数の計画・受光率・総量）の写しをレシピに作らないよう、
+# 値だけを渡す。木曜ごとに並べるのは、葉の枚数の計画が木曜を節にした折れ線だから
+# （core.canopy.leaf_count_per_m2）。間の日はレシピ側で直線で結ぶ。
 #
 # 【なぜ nday を主にするのか】
 # レシピ側は master="nweek" だと `nday = nweek ÷ 7` と割る。これは
@@ -1468,6 +1479,39 @@ with st.expander(
 # 上限に当たったら上限で止める）。
 # 比較用の「EC目標から」では、ECを据え置くのでN量を割合どおりに減らす。
 # ★全ハウス 100% なら何も足さない。リンクは今までと1文字も変わらない。
+
+
+
+def n_per_mj_table(
+    date: dt.date, yield_target: float,
+) -> tuple[dt.date, list[float]]:
+    """ハウス内の日射 1 MJ/m² あたりのN量 [g-N/10a] を、木曜ごとに並べる。
+
+    始まりは、その作期の11月1日の直前（か当日）の木曜。終わりは、その日の
+    14日先を過ぎた最初の木曜（毎日リンクを押さなくても表が足りるように先まで渡す）。
+    11月より前の日付でも、始まりの木曜から2点は渡す。
+
+    施肥の式は日射に比例するので、1 MJ のときのN量がそのまま「1 MJ あたり」になる。
+    nday と同じく元肥を引く前の値。
+    """
+    season_year = date.year if date.month >= 8 else date.year - 1
+    november_first = dt.date(season_year, 11, 1)
+    # 木曜は weekday() で 3。11月1日以前でいちばん近い木曜まで戻る
+    first = november_first - dt.timedelta(
+        days=(november_first.weekday() - 3) % 7)
+    last_needed = max(date + dt.timedelta(days=14), first + dt.timedelta(days=7))
+    values = []
+    thursday = first
+    while True:
+        n_g = (advise_fertilizer_n(thursday, 1.0, yield_target)
+               .daily_n_kg_per_10a * 1000.0)            # kg → g
+        # 7月は作期の外なので 0 になる。そのまま並べると、6月末の数日が
+        # 0 へ向かう直線で読まれて小さく出るので、最後の値を延ばしておく。
+        values.append(n_g if n_g > 0.0 or not values else values[-1])
+        if thursday >= last_needed:
+            return first, values
+        thursday += dt.timedelta(days=7)
+
 
 house_n = {}            # ハウス → BandedDailyN（EC目標モードでは None）
 house_n_value = {}      # ハウス → レシピへ送る1日のN量 [kg-N/10a]
@@ -1509,6 +1553,12 @@ recipe_params = {
     "ecw": f"{RAW_WATER_EC_DS_PER_M:.2f}",
     "eck": f"{FERTILIZER_EC_DS_PER_M_PER_G_PER_L:.2f}",
 }
+# 足りない分を補うための表（上の【nmj】の説明）。2026-12-30 追加。
+# 比較用の「EC目標から」では渡さない（量をN需要で決めていないので、差し引きが合わない）。
+if not use_ec_mode:
+    nmj_first, nmj_values = n_per_mj_table(target_date, target_yield)
+    recipe_params["nmjd"] = nmj_first.isoformat()
+    recipe_params["nmj"] = ",".join(f"{value:.2f}" for value in nmj_values)
 for name, n_value in house_n_value.items():
     recipe_params[f"pct_{name}"] = f"{house_percent[name]:d}"
     recipe_params[f"nday_{name}"] = f"{n_value:.4f}"

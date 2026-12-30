@@ -74,7 +74,7 @@ from typing import Iterable
 from config import (
     EXTINCTION_COEFFICIENT_K,
     FERTILIZER_N_EFFICIENCY,
-    LEAF_AREA_PER_LEAF_M2,
+    LEAF_AREA_FOR_FERTILIZER_M2,
     ORGAN_N_CONTENT,
     SOIL_N_SUPPLY_KG_PER_10A,
     VEGETATIVE_PARTITION,
@@ -451,8 +451,11 @@ def _light_interception(date: dt.date) -> float:
         受光率 = 1 − exp( −k × LAI )
 
     Beer 則。LAI が大きいほど1に近づく（それ以上増えても受け取れない）。
+
+    ★葉1枚の面積は、潅水の 0.18 ではなく施肥用の 0.12 を使う
+      （2026-12-30。理由は config.LEAF_AREA_FOR_FERTILIZER_M2 の説明）。
     """
-    lai = leaf_count_per_m2(date) * LEAF_AREA_PER_LEAF_M2
+    lai = leaf_count_per_m2(date) * LEAF_AREA_FOR_FERTILIZER_M2
     return 1.0 - math.exp(-EXTINCTION_COEFFICIENT_K * lai)
 
 
